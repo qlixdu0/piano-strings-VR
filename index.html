@@ -1,0 +1,867 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Piano Strings — Endless Spatial VR Harp</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+html,body{margin:0;width:100%;height:100%;background:#05060f;overflow:hidden;font-family:system-ui,sans-serif;touch-action:none}
+canvas{display:block}
+#hud{position:fixed;left:0;right:0;top:0;padding:calc(env(safe-area-inset-top,0px) + 10px) 16px 0;color:#9aa6d8;pointer-events:none;text-align:center;font-size:12px;line-height:1.55;z-index:5}
+#hud b{color:#fff}
+#note{font-size:30px;font-weight:700;color:#fff;height:38px;letter-spacing:2px;text-shadow:0 0 18px #7aa2ff}
+#rules{max-width:780px;margin:4px auto 0;text-align:center;background:rgba(15,18,40,0.55);border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 16px}
+#menuL{position:fixed;left:16px;top:50%;transform:translateY(-50%);width:88px;display:flex;flex-direction:column;align-items:center;gap:12px;background:rgba(12,14,32,0.72);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,0.08);border-radius:20px;padding:14px 8px;box-shadow:0 10px 30px rgba(0,0,0,0.4);z-index:10}
+.menu-title{font-size:9px;font-weight:700;color:#7a84b0;letter-spacing:.5px;text-transform:uppercase;margin-bottom:2px;text-align:center}
+.icon{width:42px;height:42px;cursor:grab;touch-action:none;filter:drop-shadow(0 3px 6px rgba(0,0,0,0.18));transition:transform .1s}
+.icon:active{transform:scale(0.88)}
+.icon-label{margin-top:6px;font-size:9px;color:#8893c4;text-align:center;width:82px;pointer-events:none;font-weight:600;letter-spacing:.2px}
+.icon-wrap{position:relative;display:flex;flex-direction:column;align-items:center;padding:6px 0;border-radius:14px;transition:background .15s}
+.icon-wrap:hover{background:rgba(120,140,255,0.14)}
+.ghost{position:fixed;pointer-events:none;z-index:50;opacity:0.9}
+#vr-btn{
+  position:fixed;bottom:22px;left:50%;transform:translateX(-50%);z-index:20;
+  padding:12px 26px;border-radius:999px;border:1px solid rgba(124,242,164,0.45);
+  background:rgba(14,20,44,0.88);backdrop-filter:blur(10px);color:#fff;
+  font-size:13px;font-weight:700;letter-spacing:0.6px;cursor:pointer;
+  box-shadow:0 8px 28px rgba(0,0,0,0.5), 0 0 20px rgba(124,242,164,0.2);
+  transition:transform .15s, background .15s;
+}
+#vr-btn:hover:not(:disabled){background:rgba(28,42,84,0.95);transform:translateX(-50%) scale(1.04)}
+#vr-btn:disabled{opacity:0.55;cursor:not-allowed;border-color:rgba(255,255,255,0.15)}
+</style>
+</head>
+<body>
+<div id="hud">
+  <div id="note">&nbsp;</div>
+  <div id="rules">Desktop: Drag shapes into the endless strings · Drag to orbit &nbsp;|&nbsp; <b>VR: Walk anywhere · Left hand plucks strings · Right hand throws from floating palette</b></div>
+</div>
+<div class="menu" id="menuL"><div class="menu-title">Throw</div></div>
+<button id="vr-btn" disabled>CHECKING WEBXR...</button>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { XRControllerModelFactory } from 'three/addons/webxr/XRControllerModelFactory.js';
+import { XRHandModelFactory } from 'three/addons/webxr/XRHandModelFactory.js';
+
+const scene = new THREE.Scene();
+const BG = 0x05060f;
+scene.background = new THREE.Color(BG);
+
+const desktopFog = new THREE.FogExp2(BG, 0.048);
+const vrFog = new THREE.FogExp2(BG, 0.068);
+scene.fog = desktopFog;
+
+// Desktop Camera
+const desktopCam = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.05, 160);
+let orbitYaw = 0.65, orbitPitch = 0.22, orbitDist = 6.5;
+const orbitTarget = new THREE.Vector3(0, 1.4, -1.6);
+
+function updateDesktopCamera() {
+  const cp = Math.cos(orbitPitch), sp = Math.sin(orbitPitch);
+  const cy = Math.cos(orbitYaw), sy = Math.sin(orbitYaw);
+  desktopCam.position.set(
+    orbitTarget.x + orbitDist * cp * sy,
+    orbitTarget.y + orbitDist * sp,
+    orbitTarget.z + orbitDist * cp * cy
+  );
+  desktopCam.lookAt(orbitTarget);
+}
+updateDesktopCamera();
+
+// VR Camera
+const vrCam = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 160);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+document.body.appendChild(renderer.domElement);
+
+addEventListener('resize', () => {
+  desktopCam.aspect = innerWidth / innerHeight;
+  desktopCam.updateProjectionMatrix();
+  vrCam.aspect = innerWidth / innerHeight;
+  vrCam.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// Subtle infinite-feeling floor plane & horizon grid
+const floor = new THREE.Mesh(
+  new THREE.PlaneGeometry(160, 160),
+  new THREE.MeshBasicMaterial({ color: 0x070914 })
+);
+floor.rotation.x = -Math.PI / 2;
+scene.add(floor);
+
+const spaceGrid = new THREE.GridHelper(60, 60, 0x1e2854, 0x0d1126);
+spaceGrid.position.y = 0.002;
+scene.add(spaceGrid);
+
+// ---------- audio ----------
+let ctx, master, wet;
+function initAudio() {
+  if (ctx) { if (ctx.state === 'suspended') ctx.resume(); return; }
+  ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const comp = ctx.createDynamicsCompressor();
+  master = ctx.createGain(); master.gain.value = 0.55;
+  master.connect(comp); comp.connect(ctx.destination);
+  const d = ctx.createDelay(); d.delayTime.value = 0.22;
+  const fb = ctx.createGain(); fb.gain.value = 0.36;
+  const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 2600;
+  wet = ctx.createGain(); wet.gain.value = 0.32;
+  wet.connect(d); d.connect(lp); lp.connect(fb); fb.connect(d); lp.connect(comp);
+}
+
+function playNote(midi, velocity = 1.0) {
+  if (!ctx) return;
+  const f = 440 * Math.pow(2, (midi - 69) / 12), t = ctx.currentTime;
+  const dur = Math.max(0.75, 2.7 - Math.max(0, midi - 48) * 0.035);
+  const amp = THREE.MathUtils.clamp(0.18 + velocity * 0.22, 0.14, 0.45);
+  const out = ctx.createGain();
+  out.gain.setValueAtTime(0, t);
+  out.gain.linearRampToValueAtTime(amp, t + 0.005);
+  out.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  out.connect(master); out.connect(wet);
+  [[1, 1], [2, 0.5], [3, 0.22], [4.01, 0.12], [5.02, 0.06]].forEach(([m, a], i) => {
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = i === 0 ? 'triangle' : 'sine'; o.frequency.value = f * m;
+    g.gain.setValueAtTime(a, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur / (1 + i * 0.6));
+    o.connect(g); g.connect(out); o.start(t); o.stop(t + dur + 0.1);
+  });
+}
+
+const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+const SCALE = [0, 2, 4, 5, 7, 9, 11];
+
+// ---------- endless floor-to-sky strings ----------
+// Tall strings (y = -4 to +24) with top/bottom atmospheric fade + exponential fog
+// so they appear endless from floor to sky and stretch endlessly around the user!
+const stringsGroup = new THREE.Group();
+scene.add(stringsGroup);
+
+const STRING_HEIGHT = 28.0;
+const STRING_Y_CENTER = 10.0; // spans from y = -4 to y = +24
+const sharedStringGeo = new THREE.CylinderGeometry(0.0075, 0.0075, STRING_HEIGHT, 6, 48, true);
+
+function makeString(x, z, midi, col) {
+  const speed = 11.5;
+  const uniforms = {
+    uC: { value: col },
+    uG: { value: 0 },
+    uT: { value: 99 },
+    uF: { value: 14 + (midi - 48) * 0.3 },
+    uD: { value: new THREE.Vector2(1, 0) },
+    uStrikeY: { value: 1.3 }
+  };
+  const mat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    uniforms,
+    vertexShader: `
+      uniform float uT, uF, uStrikeY;
+      uniform vec2 uD;
+      varying float vWorldY;
+      varying float vLocalY;
+      void main() {
+        vLocalY = position.y;
+        vec3 p = position;
+        float wy = p.y + ${STRING_Y_CENTER.toFixed(1)};
+        vWorldY = wy;
+        // Standing wave localized around interaction height & fading smoothly into infinity
+        float dy = (wy - uStrikeY) * 0.45;
+        float env = exp(-dy * dy * 0.35);
+        float w = (sin(3.14159 * (wy * 0.35)) * cos(uT * uF) + 0.35 * sin(6.28318 * (wy * 0.35)) * cos(uT * uF * 2.)) * 0.11 * env * exp(-uT * 1.7);
+        p.x += uD.x * w;
+        p.z += uD.y * w;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.);
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uC;
+      uniform float uG, uT, uStrikeY;
+      varying float vWorldY;
+      varying float vLocalY;
+      void main() {
+        // Smoothly fade upward into the dark sky & downward into the floor so ends are invisible
+        float bottomFade = smoothstep(-0.2, 0.75, vWorldY);
+        float topFade = 1.0 - smoothstep(3.2, 16.0, vWorldY);
+        float endlessMask = bottomFade * topFade;
+
+        // Traveling light pulse up and down from the strike point
+        float distFromStrike = abs(vWorldY - uStrikeY);
+        float pulse = exp(-pow((distFromStrike - uT * ${speed.toFixed(2)}) / 0.85, 2.));
+
+        float alpha = endlessMask * (0.38 + uG * 1.15) + (topFade * bottomFade) * pulse * uG * 1.55;
+        gl_FragColor = vec4(uC * (1.0 + uG * 1.1), alpha);
+      }
+    `
+  });
+
+  const mesh = new THREE.Mesh(sharedStringGeo, mat);
+  mesh.position.set(x, STRING_Y_CENTER, z);
+  mesh.frustumCulled = false;
+  stringsGroup.add(mesh);
+
+  return {
+    x, z,
+    midi, mat, mesh,
+    g: 0, cool: 0
+  };
+}
+
+// Endless wrap-around field: strings tile dynamically around wherever you walk!
+const strings = [];
+const GRID_DIM = 13;        // 13 x 13 = 169 strings surrounding you in every direction
+const SPACING = 0.72;       // comfortable spacing to walk between and reach out to pluck
+const FIELD_SPAN = GRID_DIM * SPACING;
+
+for (let r = 0; r < GRID_DIM; r++) {
+  for (let c = 0; c < GRID_DIM; c++) {
+    const x = (c - (GRID_DIM - 1) / 2) * SPACING;
+    const z = (r - (GRID_DIM - 1) / 2) * SPACING - 1.2;
+    const deg = (c * 3 + r * 5) % 28;
+    const midi = 48 + 12 * Math.floor(deg / 7) + SCALE[deg % 7];
+    const col = new THREE.Color().setHSL(0.5 + (((c + r * GRID_DIM) % 49) / 49) * 0.5, 0.68, 0.7);
+    strings.push(makeString(x, z, midi, col));
+  }
+}
+
+function updateEndlessStringField(anchorX, anchorZ) {
+  const half = FIELD_SPAN * 0.5;
+  for (let i = 0; i < strings.length; i++) {
+    const s = strings[i];
+    let dx = s.x - anchorX;
+    let dz = s.z - anchorZ;
+    let wrapped = false;
+
+    if (dx > half) { s.x -= FIELD_SPAN; wrapped = true; }
+    else if (dx < -half) { s.x += FIELD_SPAN; wrapped = true; }
+
+    if (dz > half) { s.z -= FIELD_SPAN; wrapped = true; }
+    else if (dz < -half) { s.z += FIELD_SPAN; wrapped = true; }
+
+    if (wrapped) {
+      s.mesh.position.x = s.x;
+      s.mesh.position.z = s.z;
+    }
+  }
+  // Keep floor grid centered smoothly under the user too
+  spaceGrid.position.x = Math.round(anchorX);
+  spaceGrid.position.z = Math.round(anchorZ);
+  floor.position.x = anchorX;
+  floor.position.z = anchorZ;
+}
+
+// ---------- note HUD & floating readout ----------
+const noteEl = document.getElementById('note');
+const noteCanvas = document.createElement('canvas');
+noteCanvas.width = 512; noteCanvas.height = 160;
+const noteCtx = noteCanvas.getContext('2d');
+const noteTex = new THREE.CanvasTexture(noteCanvas);
+const vrNoteSprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: noteTex, transparent: true, depthTest: false }));
+vrNoteSprite.scale.set(0.72, 0.225, 1);
+vrNoteSprite.visible = false;
+scene.add(vrNoteSprite);
+
+function setNoteDisplay(text) {
+  noteEl.textContent = text || ' ';
+  noteCtx.clearRect(0, 0, 512, 160);
+  if (text) {
+    noteCtx.font = 'bold 68px system-ui, sans-serif';
+    noteCtx.textAlign = 'center';
+    noteCtx.textBaseline = 'middle';
+    noteCtx.shadowColor = '#7aa2ff';
+    noteCtx.shadowBlur = 18;
+    noteCtx.fillStyle = '#ffffff';
+    noteCtx.fillText(text, 256, 62);
+  }
+  noteCtx.shadowBlur = 0;
+  noteCtx.font = '600 20px system-ui, sans-serif';
+  noteCtx.fillStyle = '#9aa6d8';
+  noteCtx.fillText('Walk freely · L-Pinch: Pluck strings · R-Pinch: Throw floating cubes', 256, 130);
+  noteTex.needsUpdate = true;
+}
+setNoteDisplay('');
+
+let noteTimer;
+function triggerString(s, velocity = 1.0, dirX = 1, dirZ = 0, shift = 0, strikeY = 1.3) {
+  if (s.cool > 0) return;
+  initAudio();
+  const midi = s.midi + shift;
+  playNote(midi, velocity);
+  s.g = 1.2;
+  s.mat.uniforms.uT.value = 0;
+  s.mat.uniforms.uStrikeY.value = strikeY;
+  s.cool = 0.11;
+  const len = Math.hypot(dirX, dirZ) || 1;
+  s.mat.uniforms.uD.value.set(dirX / len, dirZ / len);
+  setNoteDisplay(NAMES[((midi % 12) + 12) % 12] + (Math.floor(midi / 12) - 1));
+  clearTimeout(noteTimer);
+  noteTimer = setTimeout(() => setNoteDisplay(''), 900);
+}
+
+// ---------- throwable shapes & floating VR palette that follows you wherever you move ----------
+const KINDS = {
+  hexagon: { geo: () => new THREE.CylinderGeometry(0.062, 0.062, 0.125, 6), color: 0xff6ec7, shift: 19, r: 0.072 },
+  pentagon: { geo: () => new THREE.CylinderGeometry(0.062, 0.062, 0.125, 5), color: 0xffd166, shift: 12, r: 0.072 },
+  square: { geo: () => new THREE.BoxGeometry(0.11, 0.11, 0.11), color: 0x8fe388, shift: 0, r: 0.072 },
+  triangle: { geo: () => { const g = new THREE.ConeGeometry(0.072, 0.145, 3); g.rotateX(Math.PI / 2); return g; }, color: 0x5ee7ff, shift: -12, r: 0.072 },
+  circle: { geo: () => new THREE.SphereGeometry(0.06, 16, 12), color: 0xffb35e, shift: -24, r: 0.066 },
+};
+
+const thrownObjects = [];
+const worldGravity = new THREE.Vector3(0, -4.6, 0);
+
+function spawnThrownShape(kind, worldPos, worldVel) {
+  const k = KINDS[kind];
+  const mesh = new THREE.Mesh(
+    k.geo(),
+    new THREE.MeshBasicMaterial({ color: k.color, transparent: true, opacity: 0.94 })
+  );
+  mesh.add(new THREE.LineSegments(
+    new THREE.EdgesGeometry(mesh.geometry),
+    new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.65 })
+  ));
+  mesh.position.copy(worldPos);
+  scene.add(mesh);
+
+  thrownObjects.push({
+    mesh,
+    shift: k.shift,
+    r: k.r,
+    vel: worldVel.clone(),
+    spin: new THREE.Vector3((Math.random() - 0.5) * 7, (Math.random() - 0.5) * 7, (Math.random() - 0.5) * 7),
+    inside: new Array(strings.length).fill(false),
+    age: 0
+  });
+
+  if (thrownObjects.length > 30) {
+    const old = thrownObjects.shift();
+    scene.remove(old.mesh);
+  }
+}
+
+// Floating 3D Shape Menu that smoothly glides alongside you wherever you walk & turn in VR
+const vrPalette = new THREE.Group();
+vrPalette.visible = false;
+scene.add(vrPalette);
+
+// Subtle translucent backing pill for the floating palette
+const dockFrame = new THREE.LineSegments(
+  new THREE.EdgesGeometry(new THREE.BoxGeometry(0.18, 0.78, 0.18)),
+  new THREE.LineBasicMaterial({ color: 0x7aa2ff, transparent: true, opacity: 0.25 })
+);
+vrPalette.add(dockFrame);
+
+const paletteButtons = [];
+const KIND_KEYS = Object.keys(KINDS);
+KIND_KEYS.forEach((kind, i) => {
+  const k = KINDS[kind];
+  const mesh = new THREE.Mesh(
+    k.geo(),
+    new THREE.MeshBasicMaterial({ color: k.color, transparent: true, opacity: 0.95 })
+  );
+  mesh.add(new THREE.LineSegments(
+    new THREE.EdgesGeometry(mesh.geometry),
+    new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.75 })
+  ));
+  const localY = ((KIND_KEYS.length - 1) * 0.5 - i) * 0.145;
+  mesh.position.set(0, localY, 0);
+  mesh.userData = { kind, baseY: localY };
+  vrPalette.add(mesh);
+  paletteButtons.push(mesh);
+});
+
+let paletteInitialized = false;
+const targetDockPos = new THREE.Vector3();
+const headWorldPos = new THREE.Vector3();
+const headWorldQuat = new THREE.Quaternion();
+const headForward = new THREE.Vector3();
+const headRight = new THREE.Vector3();
+
+function updateFloatingVRPalette(dt) {
+  const activeXRCam = renderer.xr.getCamera(vrCam);
+  activeXRCam.getWorldPosition(headWorldPos);
+  activeXRCam.getWorldQuaternion(headWorldQuat);
+
+  // Compute horizontal forward & right vectors from headset orientation
+  headForward.set(0, 0, -1).applyQuaternion(headWorldQuat);
+  headForward.y = 0;
+  if (headForward.lengthSq() < 0.0001) headForward.set(0, 0, -1);
+  headForward.normalize();
+  headRight.crossVectors(headForward, THREE.Object3D.DEFAULT_UP).normalize();
+
+  // Dock comfortably to your front-right at chest height wherever you walk or turn
+  targetDockPos.copy(headWorldPos)
+    .addScaledVector(headForward, 0.58)
+    .addScaledVector(headRight, 0.36);
+  targetDockPos.y = THREE.MathUtils.clamp(headWorldPos.y - 0.16, 0.75, 1.85);
+
+  if (!paletteInitialized) {
+    vrPalette.position.copy(targetDockPos);
+    paletteInitialized = true;
+  } else {
+    // Smooth spring-like follow so it never feels rigidly glued to your face, yet always stays within reach
+    const followAlpha = 1 - Math.exp(-4.5 * dt);
+    vrPalette.position.lerp(targetDockPos, followAlpha);
+  }
+
+  // Face the user smoothly
+  vrPalette.lookAt(headWorldPos.x, vrPalette.position.y, headWorldPos.z);
+
+  // Position floating note banner slightly above your line of sight
+  vrNoteSprite.position.copy(headWorldPos)
+    .addScaledVector(headForward, 1.35);
+  vrNoteSprite.position.y = headWorldPos.y + 0.42;
+
+  // Idle spin on each floating shape
+  paletteButtons.forEach((btn, i) => {
+    btn.rotation.y += dt * (0.9 + i * 0.12);
+    btn.position.y = btn.userData.baseY + Math.sin(performance.now() * 0.0025 + i) * 0.01;
+  });
+}
+
+// ---------- 2D desktop menu & orbit ----------
+const menuL = document.getElementById('menuL');
+const clipPaths = {
+  hexagon: 'polygon(25% 0%,75% 0%,100% 50%,75% 100%,25% 100%,0% 50%)',
+  pentagon: 'polygon(50% 0%,100% 38%,82% 100%,18% 100%,0% 38%)',
+  square: 'none', triangle: 'polygon(50% 0%,0% 100%,100% 100%)', circle: 'none'
+};
+const throwLabels = { hexagon: 'Hexagon — highest', pentagon: 'Pentagon — high', square: 'Square — neutral', triangle: 'Triangle — low', circle: 'Circle — lowest' };
+
+KIND_KEYS.forEach(kind => {
+  const wrap = document.createElement('div'); wrap.className = 'icon-wrap';
+  const el = document.createElement('div'); el.className = 'icon'; wrap.appendChild(el);
+  const lab = document.createElement('div'); lab.className = 'icon-label'; lab.textContent = throwLabels[kind]; wrap.appendChild(lab);
+  const colorHex = '#' + KINDS[kind].color.toString(16).padStart(6, '0');
+  el.style.background = colorHex; el.style.clipPath = clipPaths[kind]; if (kind === 'circle') el.style.borderRadius = '50%';
+  menuL.appendChild(wrap);
+
+  el.addEventListener('pointerdown', e => {
+    e.preventDefault(); initAudio();
+    const ghost = document.createElement('div'); ghost.className = 'icon ghost';
+    ghost.style.background = colorHex; ghost.style.clipPath = clipPaths[kind]; if (kind === 'circle') ghost.style.borderRadius = '50%';
+    ghost.style.left = (e.clientX - 21) + 'px'; ghost.style.top = (e.clientY - 21) + 'px';
+    document.body.appendChild(ghost);
+    let lx = e.clientX, ly = e.clientY, lt = performance.now(), vx = 0, vy = 0;
+
+    function move(ev) {
+      const now = performance.now(), dt = Math.max((now - lt) / 1000, 0.001);
+      vx = (ev.clientX - lx) / dt; vy = (ev.clientY - ly) / dt;
+      lx = ev.clientX; ly = ev.clientY; lt = now;
+      ghost.style.left = (ev.clientX - 21) + 'px'; ghost.style.top = (ev.clientY - 21) + 'px';
+    }
+
+    function up(ev) {
+      document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up);
+      ghost.remove();
+      const ndc = new THREE.Vector2((ev.clientX / innerWidth) * 2 - 1, -(ev.clientY / innerHeight) * 2 + 1);
+      const rc = new THREE.Raycaster(); rc.setFromCamera(ndc, desktopCam);
+      const spawnPos = new THREE.Vector3();
+      rc.ray.at(3.2, spawnPos);
+      spawnPos.y = THREE.MathUtils.clamp(spawnPos.y, 0.35, 2.4);
+
+      const dir = new THREE.Vector3(); desktopCam.getWorldDirection(dir);
+      const right = new THREE.Vector3().crossVectors(dir, desktopCam.up).normalize();
+      const camUp = new THREE.Vector3().crossVectors(right, dir).normalize();
+      const vel = dir.clone().multiplyScalar(2.6)
+        .addScaledVector(right, vx * 0.0022)
+        .addScaledVector(camUp, -vy * 0.0022);
+      spawnThrownShape(kind, spawnPos, vel);
+    }
+    document.addEventListener('pointermove', move); document.addEventListener('pointerup', up);
+  });
+});
+
+let orbiting = false, lastX = 0, lastY = 0;
+renderer.domElement.addEventListener('pointerdown', e => {
+  if (renderer.xr.isPresenting) return;
+  initAudio();
+  orbiting = true; lastX = e.clientX; lastY = e.clientY;
+});
+addEventListener('pointermove', e => {
+  if (!orbiting || renderer.xr.isPresenting) return;
+  const dx = e.clientX - lastX, dy = e.clientY - lastY;
+  lastX = e.clientX; lastY = e.clientY;
+  orbitYaw -= dx * 0.006;
+  orbitPitch = THREE.MathUtils.clamp(orbitPitch + dy * 0.006, -0.25, 1.15);
+  updateDesktopCamera();
+});
+addEventListener('pointerup', () => { orbiting = false; });
+
+// =========================================================================
+// META QUEST 3 ENDLESS-SPACE VR INTERACTION:
+// - WHOLE BODY: Walk anywhere; endless strings wrap around you and sound as you pass
+// - LEFT HAND / CONTROLLER: Pinch or trigger to grab & strum strings directly
+// - RIGHT HAND / CONTROLLER: Grab & throw shapes from the floating menu that follows you
+// =========================================================================
+const controllerModelFactory = new XRControllerModelFactory();
+const handModelFactory = new XRHandModelFactory();
+const xrRaycaster = new THREE.Raycaster();
+const tempMatrix = new THREE.Matrix4();
+
+const vrHands = [0, 1].map(idx => {
+  const controller = renderer.xr.getController(idx);
+  scene.add(controller);
+
+  const rayGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, -2.5)]);
+  const rayMat = new THREE.LineBasicMaterial({ color: 0x7cf2a4, transparent: true, opacity: 0.45 });
+  const laser = new THREE.Line(rayGeo, rayMat);
+  controller.add(laser);
+
+  const grip = renderer.xr.getControllerGrip(idx);
+  grip.add(controllerModelFactory.createControllerModel(grip));
+  scene.add(grip);
+
+  const hand = renderer.xr.getHand(idx);
+  hand.add(handModelFactory.createHandModel(hand, 'mesh'));
+  scene.add(hand);
+
+  const cursor = new THREE.Mesh(
+    new THREE.SphereGeometry(0.015, 16, 12),
+    new THREE.MeshBasicMaterial({ color: 0x7cf2a4, transparent: true, opacity: 0.9 })
+  );
+  cursor.visible = false;
+  scene.add(cursor);
+
+  const state = {
+    idx,
+    handedness: idx === 0 ? 'left' : 'right',
+    controller, grip, hand, laser, cursor,
+    selecting: false,
+    pinching: false,
+    mode: null, // 'strum-strings' (left) | 'throw-shape' (right)
+    heldMesh: null,
+    heldKind: null,
+    activePos: new THREE.Vector3(),
+    prevPos: new THREE.Vector3(),
+    vel: new THREE.Vector3(),
+    lastStringIdx: -1
+  };
+
+  controller.addEventListener('connected', e => {
+    if (e.data && (e.data.handedness === 'left' || e.data.handedness === 'right')) {
+      state.handedness = e.data.handedness;
+    }
+    const col = state.handedness === 'left' ? 0x5ee7ff : 0xff6ec7;
+    state.laser.material.color.setHex(col);
+    state.cursor.material.color.setHex(col);
+  });
+
+  controller.addEventListener('selectstart', () => onXRSelectStart(state));
+  controller.addEventListener('selectend', () => onXRSelectEnd(state));
+  controller.addEventListener('squeezestart', () => onXRSelectStart(state));
+  controller.addEventListener('squeezeend', () => onXRSelectEnd(state));
+
+  return state;
+});
+
+function getHandPose(state, outPos, outDir) {
+  const indexTip = state.hand.joints && state.hand.joints['index-finger-tip'];
+  const thumbTip = state.hand.joints && state.hand.joints['thumb-tip'];
+  if (indexTip && thumbTip && indexTip.position.lengthSq() > 0) {
+    outPos.addVectors(indexTip.position, thumbTip.position).multiplyScalar(0.5);
+    state.controller.getWorldDirection(outDir).negate();
+    return true;
+  }
+  state.controller.getWorldPosition(outPos);
+  tempMatrix.identity().extractRotation(state.controller.matrixWorld);
+  outDir.set(0, 0, -1).applyMatrix4(tempMatrix);
+  return false;
+}
+
+function strumStringsNear(state, worldPos, radius) {
+  let bestIdx = -1, bestDist = radius;
+  for (let i = 0; i < strings.length; i++) {
+    const s = strings[i];
+    const d = Math.hypot(worldPos.x - s.x, worldPos.z - s.z);
+    if (d < bestDist) {
+      bestDist = d;
+      bestIdx = i;
+    }
+  }
+  if (bestIdx !== -1 && bestIdx !== state.lastStringIdx) {
+    const s = strings[bestIdx];
+    const speed = state.vel.length();
+    triggerString(s, THREE.MathUtils.clamp(0.45 + speed * 0.45, 0.4, 1.2), state.vel.x, state.vel.z, 0, worldPos.y);
+    state.lastStringIdx = bestIdx;
+  } else if (bestIdx === -1) {
+    state.lastStringIdx = -1;
+  }
+}
+
+const tempBtnWorldPos = new THREE.Vector3();
+
+function onXRSelectStart(state) {
+  initAudio();
+  const origin = new THREE.Vector3(), dir = new THREE.Vector3();
+  getHandPose(state, origin, dir);
+  state.activePos.copy(origin);
+  state.prevPos.copy(origin);
+  state.vel.set(0, 0, 0);
+  state.selecting = true;
+
+  // LEFT HAND: Grab & strum/sting endless strings directly
+  if (state.handedness === 'left') {
+    state.mode = 'strum-strings';
+    state.lastStringIdx = -1;
+    strumStringsNear(state, origin, 0.25);
+    return;
+  }
+
+  // RIGHT HAND: Grab a shape from the floating menu that follows you
+  if (state.handedness === 'right') {
+    for (const btn of paletteButtons) {
+      btn.getWorldPosition(tempBtnWorldPos);
+      if (origin.distanceTo(tempBtnWorldPos) < 0.16) {
+        grabShape(state, btn.userData.kind, origin);
+        return;
+      }
+    }
+    xrRaycaster.set(origin, dir);
+    const hits = xrRaycaster.intersectObjects(paletteButtons, false);
+    if (hits.length) {
+      grabShape(state, hits[0].object.userData.kind, origin);
+      return;
+    }
+    // Quick spawn if pinching in open air
+    const picked = KIND_KEYS[Math.floor(Math.random() * KIND_KEYS.length)];
+    grabShape(state, picked, origin);
+  }
+}
+
+function grabShape(state, kind, pos) {
+  const k = KINDS[kind];
+  const held = new THREE.Mesh(
+    k.geo(),
+    new THREE.MeshBasicMaterial({ color: k.color, transparent: true, opacity: 0.96 })
+  );
+  held.add(new THREE.LineSegments(
+    new THREE.EdgesGeometry(held.geometry),
+    new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.75 })
+  ));
+  held.position.copy(pos);
+  scene.add(held);
+  state.mode = 'throw-shape';
+  state.heldMesh = held;
+  state.heldKind = kind;
+}
+
+function onXRSelectEnd(state) {
+  if (!state.selecting) return;
+
+  if (state.mode === 'throw-shape' && state.heldMesh) {
+    const speed = state.vel.length();
+    const throwVel = speed > 0.25
+      ? state.vel.clone().multiplyScalar(1.45)
+      : headForward.clone().multiplyScalar(2.4).add(new THREE.Vector3(0, 0.7, 0));
+    spawnThrownShape(state.heldKind, state.heldMesh.position, throwVel);
+    scene.remove(state.heldMesh);
+    state.heldMesh = null;
+  }
+
+  state.selecting = false;
+  state.mode = null;
+  state.lastStringIdx = -1;
+}
+
+const bodyPos = new THREE.Vector3();
+const prevBodyPos = new THREE.Vector3();
+let hasBodyPos = false;
+
+function updateBodyAndHands(dt) {
+  if (!renderer.xr.isPresenting) return;
+
+  // 1. Whole-body movement + endless string field wrapping
+  renderer.xr.getCamera(vrCam).getWorldPosition(bodyPos);
+  updateEndlessStringField(bodyPos.x, bodyPos.z);
+  updateFloatingVRPalette(dt);
+
+  if (hasBodyPos && dt > 0) {
+    const bodyVelX = (bodyPos.x - prevBodyPos.x) / dt;
+    const bodyVelZ = (bodyPos.z - prevBodyPos.z) / dt;
+    const bodySpeed = Math.hypot(bodyVelX, bodyVelZ);
+
+    if (bodySpeed > 0.12) {
+      for (let i = 0; i < strings.length; i++) {
+        const s = strings[i];
+        const d = Math.hypot(bodyPos.x - s.x, bodyPos.z - s.z);
+        if (d < 0.26 && s.cool <= 0) {
+          triggerString(s, THREE.MathUtils.clamp(0.4 + bodySpeed * 0.35, 0.35, 1.0), bodyVelX, bodyVelZ, 0, bodyPos.y - 0.35);
+        }
+      }
+    }
+  }
+  prevBodyPos.copy(bodyPos);
+  hasBodyPos = true;
+
+  // 2. Left & Right Hands / Controllers
+  vrHands.forEach(state => {
+    const pos = new THREE.Vector3(), dir = new THREE.Vector3();
+    const isHandTracking = getHandPose(state, pos, dir);
+
+    state.laser.visible = !isHandTracking;
+    state.cursor.visible = isHandTracking;
+    state.cursor.position.copy(pos);
+    state.cursor.scale.setScalar(state.selecting ? 1.5 : 0.9);
+
+    if (isHandTracking) {
+      const idxTip = state.hand.joints['index-finger-tip'].position;
+      const thmTip = state.hand.joints['thumb-tip'].position;
+      const pinchDist = idxTip.distanceTo(thmTip);
+      if (!state.pinching && pinchDist < 0.026) {
+        state.pinching = true;
+        onXRSelectStart(state);
+      } else if (state.pinching && pinchDist > 0.038) {
+        state.pinching = false;
+        onXRSelectEnd(state);
+      }
+    }
+
+    if (dt > 0) {
+      const instVel = pos.clone().sub(state.prevPos).divideScalar(dt);
+      state.vel.lerp(instVel, 0.45);
+    }
+    state.prevPos.copy(pos);
+    state.activePos.copy(pos);
+
+    if (state.handedness === 'left' && state.selecting && state.mode === 'strum-strings') {
+      strumStringsNear(state, pos, 0.23);
+    }
+
+    if (state.handedness === 'right' && state.selecting && state.mode === 'throw-shape' && state.heldMesh) {
+      state.heldMesh.position.copy(pos);
+      state.heldMesh.rotation.x += 3.5 * dt;
+      state.heldMesh.rotation.y += 4.5 * dt;
+    }
+  });
+}
+
+// ---------- WebXR Session Button ----------
+const vrBtn = document.getElementById('vr-btn');
+let currentSession = null;
+
+async function setupWebXRButton() {
+  if (!('xr' in navigator)) {
+    vrBtn.textContent = 'WEBXR NOT AVAILABLE';
+    return;
+  }
+  const supported = await navigator.xr.isSessionSupported('immersive-vr');
+  if (!supported) {
+    vrBtn.textContent = 'VR HEADSET NOT DETECTED';
+    return;
+  }
+  vrBtn.disabled = false;
+  vrBtn.textContent = 'ENTER META QUEST VR';
+  vrBtn.addEventListener('click', async () => {
+    initAudio();
+    if (currentSession) {
+      await currentSession.end();
+      return;
+    }
+    try {
+      const session = await navigator.xr.requestSession('immersive-vr', {
+        optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking']
+      });
+      await renderer.xr.setSession(session);
+    } catch (err) {
+      console.error('Failed to start XR session:', err);
+    }
+  });
+}
+setupWebXRButton();
+
+renderer.xr.addEventListener('sessionstart', () => {
+  currentSession = renderer.xr.getSession();
+  vrBtn.textContent = 'EXIT VR';
+  document.getElementById('hud').style.display = 'none';
+  document.getElementById('menuL').style.display = 'none';
+  vrPalette.visible = true;
+  vrNoteSprite.visible = true;
+  scene.fog = vrFog;
+  hasBodyPos = false;
+  paletteInitialized = false;
+});
+
+renderer.xr.addEventListener('sessionend', () => {
+  currentSession = null;
+  vrBtn.textContent = 'ENTER META QUEST VR';
+  document.getElementById('hud').style.display = '';
+  document.getElementById('menuL').style.display = '';
+  vrPalette.visible = false;
+  vrNoteSprite.visible = false;
+  scene.fog = desktopFog;
+  vrHands.forEach(s => { s.cursor.visible = false; });
+  hasBodyPos = false;
+  updateEndlessStringField(0, -1.2);
+});
+
+// ---------- main physics & render loop ----------
+const clock = new THREE.Clock();
+
+function frame() {
+  const dt = Math.min(clock.getDelta(), 0.04);
+
+  updateBodyAndHands(dt);
+
+  for (let i = thrownObjects.length - 1; i >= 0; i--) {
+    const o = thrownObjects[i];
+    o.age += dt;
+    o.vel.addScaledVector(worldGravity, dt);
+    o.vel.multiplyScalar(0.995);
+    o.mesh.position.addScaledVector(o.vel, dt);
+    o.mesh.rotation.x += o.spin.x * dt;
+    o.mesh.rotation.y += o.spin.y * dt;
+    o.mesh.rotation.z += o.spin.z * dt;
+
+    if (o.mesh.position.y < o.r) {
+      o.mesh.position.y = o.r;
+      o.vel.y = Math.abs(o.vel.y) * 0.65;
+      o.vel.x *= 0.85;
+      o.vel.z *= 0.85;
+    }
+
+    for (let si = 0; si < strings.length; si++) {
+      const s = strings[si];
+      const near = Math.hypot(o.mesh.position.x - s.x, o.mesh.position.z - s.z) < (o.r + 0.06);
+      if (near && !o.inside[si]) {
+        triggerString(s, THREE.MathUtils.clamp(o.vel.length() * 0.35, 0.4, 1.25), o.vel.x, o.vel.z, o.shift, o.mesh.position.y);
+      }
+      o.inside[si] = near;
+    }
+
+    if (o.age > 12) {
+      scene.remove(o.mesh);
+      thrownObjects.splice(i, 1);
+    }
+  }
+
+  for (let i = 0; i < strings.length; i++) {
+    const s = strings[i];
+    s.cool -= dt;
+    s.g *= Math.pow(0.02, dt);
+    s.mat.uniforms.uG.value = s.g;
+    s.mat.uniforms.uT.value += dt;
+  }
+
+  renderer.render(scene, renderer.xr.isPresenting ? vrCam : desktopCam);
+}
+
+renderer.setAnimationLoop(frame);
+</script>
+</body>
+</html>
