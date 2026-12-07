@@ -1,0 +1,855 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Piano Strings — Meta Quest 3 WebXR</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+html,body{margin:0;width:100%;height:100%;background:#05060f;overflow:hidden;font-family:system-ui,sans-serif;touch-action:none}
+canvas{display:block}
+#hud{position:fixed;left:0;right:0;top:0;padding:calc(env(safe-area-inset-top,0px) + 10px) 16px 0;color:#9aa6d8;pointer-events:none;text-align:center;font-size:12px;line-height:1.55;z-index:5}
+#hud b{color:#fff}
+#note{font-size:30px;font-weight:700;color:#fff;height:38px;letter-spacing:2px;text-shadow:0 0 18px #7aa2ff}
+#rules{max-width:720px;margin:4px auto 0;text-align:center;background:rgba(15,18,40,0.55);border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 16px}
+#menuL{position:fixed;left:16px;top:50%;transform:translateY(-50%);width:88px;display:flex;flex-direction:column;align-items:center;gap:12px;background:rgba(12,14,32,0.72);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,0.08);border-radius:20px;padding:14px 8px;box-shadow:0 10px 30px rgba(0,0,0,0.4);z-index:10}
+.menu-title{font-size:9px;font-weight:700;color:#7a84b0;letter-spacing:.5px;text-transform:uppercase;margin-bottom:2px;text-align:center}
+.icon{width:42px;height:42px;cursor:grab;touch-action:none;filter:drop-shadow(0 3px 6px rgba(0,0,0,0.18));transition:transform .1s}
+.icon:active{transform:scale(0.88)}
+.icon-label{margin-top:6px;font-size:9px;color:#8893c4;text-align:center;width:82px;pointer-events:none;font-weight:600;letter-spacing:.2px}
+.icon-wrap{position:relative;display:flex;flex-direction:column;align-items:center;padding:6px 0;border-radius:14px;transition:background .15s}
+.icon-wrap:hover{background:rgba(120,140,255,0.14)}
+.ghost{position:fixed;pointer-events:none;z-index:50;opacity:0.9}
+#vr-btn{
+  position:fixed;bottom:22px;left:50%;transform:translateX(-50%);z-index:20;
+  padding:12px 26px;border-radius:999px;border:1px solid rgba(124,242,164,0.45);
+  background:rgba(14,20,44,0.88);backdrop-filter:blur(10px);color:#fff;
+  font-size:13px;font-weight:700;letter-spacing:0.6px;cursor:pointer;
+  box-shadow:0 8px 28px rgba(0,0,0,0.5), 0 0 20px rgba(124,242,164,0.2);
+  transition:transform .15s, background .15s;
+}
+#vr-btn:hover:not(:disabled){background:rgba(28,42,84,0.95);transform:translateX(-50%) scale(1.04)}
+#vr-btn:disabled{opacity:0.55;cursor:not-allowed;border-color:rgba(255,255,255,0.15)}
+</style>
+</head>
+<body>
+<div id="hud">
+  <div id="note">&nbsp;</div>
+  <div id="rules">Desktop: Drag shapes into cube · Drag cube to spin &nbsp;|&nbsp; <b>VR: Left hand moves/spins cube · Right hand pinches/plucks strings</b></div>
+</div>
+<div class="menu" id="menuL"><div class="menu-title">Throw</div></div>
+<button id="vr-btn" disabled>CHECKING WEBXR...</button>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { XRControllerModelFactory } from 'three/addons/webxr/XRControllerModelFactory.js';
+import { XRHandModelFactory } from 'three/addons/webxr/XRHandModelFactory.js';
+
+const scene = new THREE.Scene();
+const BG = 0x05060f;
+scene.background = new THREE.Color(BG);
+
+const CUBE_HE = 13, CUBE_Y = CUBE_HE + 3;
+const CAM_DIST = Math.hypot(CUBE_HE * 7.7, CUBE_HE * 4.67, CUBE_HE * 7.7);
+const desktopFog = new THREE.Fog(BG, CAM_DIST * 0.55, CAM_DIST * 1.6);
+const vrFog = new THREE.Fog(BG, 6, 22);
+scene.fog = desktopFog;
+
+// Desktop Orthographic Camera
+const orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 300);
+function fit() {
+  const w = innerWidth, h = innerHeight, a = w / h;
+  const base = CUBE_HE * 1.4;
+  const hh = Math.max(base, base / a);
+  orthoCam.left = -hh * a;
+  orthoCam.right = hh * a;
+  orthoCam.top = hh;
+  orthoCam.bottom = -hh;
+  orthoCam.updateProjectionMatrix();
+}
+fit();
+orthoCam.position.set(CUBE_HE * 7.7, CUBE_Y + CUBE_HE * 4.67, CUBE_HE * 7.7);
+orthoCam.lookAt(0, CUBE_Y, 0);
+
+// VR Perspective Camera
+const vrCam = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 100);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+document.body.appendChild(renderer.domElement);
+
+addEventListener('resize', () => {
+  fit();
+  vrCam.aspect = innerWidth / innerHeight;
+  vrCam.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+const floor = new THREE.Mesh(
+  new THREE.PlaneGeometry(400, 400),
+  new THREE.MeshBasicMaterial({ color: 0x0a0c1c })
+);
+floor.rotation.x = -Math.PI / 2;
+scene.add(floor);
+
+// Subtle grid for spatial grounding in VR
+const vrGrid = new THREE.GridHelper(24, 24, 0x253060, 0x121733);
+vrGrid.position.y = 0.002;
+vrGrid.visible = false;
+scene.add(vrGrid);
+
+// ---------- audio ----------
+let ctx, master, wet;
+function initAudio() {
+  if (ctx) { if (ctx.state === 'suspended') ctx.resume(); return; }
+  ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const comp = ctx.createDynamicsCompressor();
+  master = ctx.createGain(); master.gain.value = 0.5;
+  master.connect(comp); comp.connect(ctx.destination);
+  const d = ctx.createDelay(); d.delayTime.value = 0.21;
+  const fb = ctx.createGain(); fb.gain.value = 0.35;
+  const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 2500;
+  wet = ctx.createGain(); wet.gain.value = 0.3;
+  wet.connect(d); d.connect(lp); lp.connect(fb); fb.connect(d); lp.connect(comp);
+}
+
+function playNote(midi, velocity = 1.0) {
+  if (!ctx) return;
+  const f = 440 * Math.pow(2, (midi - 69) / 12), t = ctx.currentTime;
+  const dur = Math.max(0.7, 2.6 - Math.max(0, midi - 48) * 0.035);
+  const amp = THREE.MathUtils.clamp(0.18 + velocity * 0.22, 0.15, 0.45);
+  const out = ctx.createGain();
+  out.gain.setValueAtTime(0, t);
+  out.gain.linearRampToValueAtTime(amp, t + 0.005);
+  out.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  out.connect(master); out.connect(wet);
+  [[1, 1], [2, 0.5], [3, 0.22], [4.01, 0.12], [5.02, 0.06]].forEach(([m, a], i) => {
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = i === 0 ? 'triangle' : 'sine'; o.frequency.value = f * m;
+    g.gain.setValueAtTime(a, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur / (1 + i * 0.6));
+    o.connect(g); g.connect(out); o.start(t); o.stop(t + dur + 0.1);
+  });
+}
+const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'], SCALE = [0, 2, 4, 5, 7, 9, 11];
+
+// ---------- strings ----------
+function makeString(group, x, z, midi, col, halfH) {
+  const H2 = halfH * 2, speed = H2 / 0.6;
+  const geo = new THREE.CylinderGeometry(0.035, 0.035, H2, 6, 40, true);
+  const uniforms = { uC: { value: col }, uG: { value: 0 }, uT: { value: 99 }, uF: { value: 14 + (midi - 48) * 0.3 }, uD: { value: new THREE.Vector2(1, 0) } };
+  const mat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, uniforms,
+    vertexShader: 'uniform float uT,uF;uniform vec2 uD;varying float vY;void main(){vY=position.y;vec3 p=position;float y=clamp((p.y+' + halfH.toFixed(2) + ')/' + H2.toFixed(2) + ',0.,1.);float w=(sin(3.14159*y)*cos(uT*uF)+0.35*sin(6.28318*y)*cos(uT*uF*2.))*0.9*exp(-uT*1.8);p.x+=uD.x*w;p.z+=uD.y*w;gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.);}',
+    fragmentShader: 'uniform vec3 uC;uniform float uG,uT;varying float vY;void main(){float y01=clamp((vY+' + halfH.toFixed(2) + ')/' + H2.toFixed(2) + ',0.,1.);float f=pow(clamp(1.0-y01,0.,1.),1.1);float p=exp(-pow((vY-(-' + halfH.toFixed(2) + '+uT*' + speed.toFixed(2) + '))/' + (halfH * 0.18).toFixed(2) + ',2.));float a=f*(0.45+uG*1.2)+p*uG*1.5;gl_FragColor=vec4(uC*(1.+uG),a);}'
+  });
+  const st = new THREE.Mesh(geo, mat); st.position.set(x, 0, z); st.frustumCulled = false; group.add(st);
+  return { x, z, midi, mat, g: 0, cool: 0 };
+}
+
+// ---------- resonator cube ----------
+function buildCube(g) {
+  const HE = CUBE_HE;
+  const edgesMat = new THREE.LineBasicMaterial({ color: 0x7cf2a4, transparent: true, opacity: 0.9 });
+  const edges = new THREE.LineSegments(
+    new THREE.EdgesGeometry(new THREE.BoxGeometry(HE * 2, HE * 2, HE * 2)),
+    edgesMat
+  );
+  g.add(edges);
+  return { innerR: HE * 0.9, hitR: HE * 1.4, center: new THREE.Vector3(0, 0, 0), HE, edgesMat };
+}
+
+const resonators = [];
+let selectedRes = null;
+function placeResonator() {
+  const g = new THREE.Group(); g.position.set(0, CUBE_Y, 0);
+  const info = buildCube(g);
+  scene.add(g);
+  const hitMesh = new THREE.Mesh(new THREE.SphereGeometry(info.hitR, 12, 10), new THREE.MeshBasicMaterial({ visible: false }));
+  scene.add(hitMesh);
+  const COLS = 8, ROWS = 8, HE = info.HE, SP = (HE * 1.7) / (COLS - 1), halfH = HE;
+  const strings = [];
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+    const x = (c - (COLS - 1) / 2) * SP, z = (r - (ROWS - 1) / 2) * SP;
+    const deg = c + r * COLS, midi = 48 + 12 * Math.floor(deg / 7) + SCALE[deg % 7];
+    const col = new THREE.Color().setHSL(0.5 + (deg / (COLS * ROWS)) * 0.5, 0.65, 0.7);
+    strings.push(makeString(g, x, z, midi, col, halfH));
+  }
+  const res = { group: g, info, hitMesh, strings, objects: [], angVel: new THREE.Vector3() };
+  const weight = new THREE.Object3D(); weight.position.copy(info.center); g.add(weight);
+  res.objects.push({ mesh: weight, shift: 0, r: 0.22, vel: new THREE.Vector3(), inside: new Array(strings.length).fill(false), spin: new THREE.Vector3() });
+  resonators.push(res);
+  selectedRes = res;
+}
+
+// ---------- throwable shapes ----------
+const KINDS = {
+  hexagon: { geo: () => new THREE.CylinderGeometry(0.68, 0.68, 1.4, 6), color: 0xff6ec7, shift: 19, r: 0.8 },
+  pentagon: { geo: () => new THREE.CylinderGeometry(0.68, 0.68, 1.4, 5), color: 0xffd166, shift: 12, r: 0.8 },
+  square: { geo: () => new THREE.BoxGeometry(1.2, 1.2, 1.2), color: 0x8fe388, shift: 0, r: 0.8 },
+  triangle: { geo: () => { const g = new THREE.ConeGeometry(0.8, 1.56, 3); g.rotateX(Math.PI / 2); return g; }, color: 0x5ee7ff, shift: -12, r: 0.8 },
+  circle: { geo: () => new THREE.SphereGeometry(0.64, 16, 12), color: 0xffb35e, shift: -24, r: 0.72 },
+};
+
+function throwInto(res, kind, localPos, localVel) {
+  const k = KINDS[kind];
+  const mesh = new THREE.Mesh(k.geo(), new THREE.MeshBasicMaterial({ color: k.color, transparent: true, opacity: 0.92 }));
+  mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry), new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5 })));
+  mesh.position.copy(localPos);
+  res.group.add(mesh);
+  res.objects.push({
+    mesh, shift: k.shift, r: k.r, vel: localVel.clone(),
+    inside: new Array(res.strings.length).fill(false),
+    spin: new THREE.Vector3((Math.random() - .5) * 6, (Math.random() - .5) * 6, (Math.random() - .5) * 6)
+  });
+  if (res.objects.length > 26) { const old = res.objects.shift(); res.group.remove(old.mesh); }
+}
+
+// ---------- 2D desktop menu ----------
+const menuL = document.getElementById('menuL');
+const clipPaths = {
+  hexagon: 'polygon(25% 0%,75% 0%,100% 50%,75% 100%,25% 100%,0% 50%)',
+  pentagon: 'polygon(50% 0%,100% 38%,82% 100%,18% 100%,0% 38%)',
+  square: 'none', triangle: 'polygon(50% 0%,0% 100%,100% 100%)', circle: 'none'
+};
+const throwLabels = { hexagon: 'Hexagon — highest', pentagon: 'Pentagon — high', square: 'Square — neutral', triangle: 'Triangle — low', circle: 'Circle — lowest' };
+
+Object.keys(KINDS).forEach(kind => {
+  const wrap = document.createElement('div'); wrap.className = 'icon-wrap';
+  const el = document.createElement('div'); el.className = 'icon'; wrap.appendChild(el);
+  const lab = document.createElement('div'); lab.className = 'icon-label'; lab.textContent = throwLabels[kind]; wrap.appendChild(lab);
+  const colorHex = '#' + KINDS[kind].color.toString(16).padStart(6, '0');
+  el.style.background = colorHex; el.style.clipPath = clipPaths[kind]; if (kind === 'circle') el.style.borderRadius = '50%';
+  menuL.appendChild(wrap);
+  el.addEventListener('pointerdown', e => {
+    e.preventDefault(); initAudio();
+    const ghost = document.createElement('div'); ghost.className = 'icon ghost';
+    ghost.style.background = colorHex; ghost.style.clipPath = clipPaths[kind]; if (kind === 'circle') ghost.style.borderRadius = '50%';
+    ghost.style.left = (e.clientX - 21) + 'px'; ghost.style.top = (e.clientY - 21) + 'px';
+    document.body.appendChild(ghost);
+    let lx = e.clientX, ly = e.clientY, lt = performance.now(), vx = 0, vy = 0;
+    function move(ev) {
+      const now = performance.now(), dt = Math.max((now - lt) / 1000, 0.001);
+      vx = (ev.clientX - lx) / dt; vy = (ev.clientY - ly) / dt;
+      lx = ev.clientX; ly = ev.clientY; lt = now;
+      ghost.style.left = (ev.clientX - 21) + 'px'; ghost.style.top = (ev.clientY - 21) + 'px';
+    }
+    function up(ev) {
+      document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up);
+      ghost.remove();
+      const ndc = new THREE.Vector2((ev.clientX / innerWidth) * 2 - 1, -(ev.clientY / innerHeight) * 2 + 1);
+      const ray = new THREE.Raycaster(); ray.setFromCamera(ndc, orthoCam);
+      const hits = ray.intersectObjects(resonators.map(r => r.hitMesh));
+      if (hits.length) {
+        const res = resonators.find(r => r.hitMesh === hits[0].object);
+        const localPos = res.group.worldToLocal(hits[0].point.clone());
+        if (localPos.length() > res.info.innerR * 0.8) localPos.setLength(res.info.innerR * 0.3);
+        const dir = new THREE.Vector3(); orthoCam.getWorldDirection(dir);
+        const right = new THREE.Vector3().crossVectors(dir, orthoCam.up).normalize();
+        const camUp = new THREE.Vector3().crossVectors(right, dir).normalize();
+        const worldVel = dir.clone().multiplyScalar(2).add(right.multiplyScalar(vx * 0.006)).add(camUp.multiplyScalar(-vy * 0.006));
+        const localVel = worldVel.applyQuaternion(res.group.quaternion.clone().invert());
+        throwInto(res, kind, localPos, localVel);
+      }
+    }
+    document.addEventListener('pointermove', move); document.addEventListener('pointerup', up);
+  });
+});
+
+// ---------- 2D desktop drag to spin ----------
+const ray = new THREE.Raycaster();
+let draggingRes = null, lastX = 0, lastY = 0, lastT = 0;
+renderer.domElement.addEventListener('pointerdown', e => {
+  if (renderer.xr.isPresenting) return;
+  initAudio();
+  const ndc = new THREE.Vector2((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  ray.setFromCamera(ndc, orthoCam);
+  const hits = ray.intersectObjects(resonators.map(r => r.hitMesh));
+  if (hits.length) {
+    draggingRes = resonators.find(r => r.hitMesh === hits[0].object);
+    draggingRes.angVel.set(0, 0, 0); lastX = e.clientX; lastY = e.clientY; lastT = performance.now();
+  }
+});
+const camRight = new THREE.Vector3(), camUpV = new THREE.Vector3(), camDir = new THREE.Vector3();
+function camAxes() {
+  orthoCam.getWorldDirection(camDir);
+  camRight.crossVectors(camDir, orthoCam.up).normalize();
+  camUpV.crossVectors(camRight, camDir).normalize();
+}
+addEventListener('pointermove', e => {
+  if (!draggingRes || renderer.xr.isPresenting) return;
+  const now = performance.now(), dt = Math.max((now - lastT) / 1000, 0.001);
+  const dx = e.clientX - lastX, dy = e.clientY - lastY;
+  lastX = e.clientX; lastY = e.clientY; lastT = now;
+  const K = 0.009;
+  camAxes();
+  const qYaw = new THREE.Quaternion().setFromAxisAngle(camUpV, dx * K);
+  const qPitch = new THREE.Quaternion().setFromAxisAngle(camRight, dy * K);
+  draggingRes.group.quaternion.premultiply(qYaw).premultiply(qPitch);
+  draggingRes.angVel.copy(camUpV).multiplyScalar(dx * K / dt * 0.016).addScaledVector(camRight, dy * K / dt * 0.016);
+});
+addEventListener('pointerup', () => { draggingRes = null; });
+
+// =========================================================================
+// META QUEST 3 ASYMMETRIC TWO-HANDED WEBXR INTERACTION
+// - LEFT HAND / CONTROLLER: Pinch or Trigger-grab to move & rotate the cube
+// - RIGHT HAND / CONTROLLER: Pinch to pluck strings & throw shapes into cube
+// =========================================================================
+const VR_CUBE_SCALE = 0.042; // ~1.09m wide human-scale cube
+const VR_CUBE_POS = new THREE.Vector3(0, 1.25, -1.15);
+
+// 1. 3D Floating Shape Palette & HUD (visible only in VR)
+const vrPalette = new THREE.Group();
+vrPalette.visible = false;
+scene.add(vrPalette);
+
+const paletteButtons = [];
+Object.keys(KINDS).forEach((kind, i) => {
+  const k = KINDS[kind];
+  const mesh = new THREE.Mesh(
+    k.geo(),
+    new THREE.MeshBasicMaterial({ color: k.color, transparent: true, opacity: 0.92 })
+  );
+  mesh.add(new THREE.LineSegments(
+    new THREE.EdgesGeometry(mesh.geometry),
+    new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.65 })
+  ));
+  mesh.scale.setScalar(0.055);
+  // Placed on the right side for easy Right-Hand pinching
+  mesh.position.set(0.78, 1.52 - i * 0.14, -0.95);
+  mesh.userData = { kind, basePos: mesh.position.clone() };
+  vrPalette.add(mesh);
+  paletteButtons.push(mesh);
+});
+
+// 3D Floating Note & Role Guide above the VR cube
+const noteCanvas = document.createElement('canvas');
+noteCanvas.width = 512; noteCanvas.height = 160;
+const noteCtx = noteCanvas.getContext('2d');
+const noteTex = new THREE.CanvasTexture(noteCanvas);
+const vrNoteSprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: noteTex, transparent: true }));
+vrNoteSprite.position.set(0, 1.94, -1.15);
+vrNoteSprite.scale.set(0.85, 0.265, 1);
+vrPalette.add(vrNoteSprite);
+
+function setNoteDisplay(text) {
+  const el = document.getElementById('note');
+  el.textContent = text || ' ';
+  noteCtx.clearRect(0, 0, 512, 160);
+  if (text) {
+    noteCtx.font = 'bold 68px system-ui, sans-serif';
+    noteCtx.textAlign = 'center';
+    noteCtx.textBaseline = 'middle';
+    noteCtx.shadowColor = '#7aa2ff';
+    noteCtx.shadowBlur = 18;
+    noteCtx.fillStyle = '#ffffff';
+    noteCtx.fillText(text, 256, 62);
+  }
+  noteCtx.shadowBlur = 0;
+  noteCtx.font = '600 22px system-ui, sans-serif';
+  noteCtx.fillStyle = '#9aa6d8';
+  noteCtx.fillText('L-Pinch: Move & Rotate Cube   |   R-Pinch: Sting Strings & Throw', 256, 130);
+  noteTex.needsUpdate = true;
+}
+setNoteDisplay('');
+
+// 2. Quest 3 Controllers + Native Hand Tracking Setup
+const controllerModelFactory = new XRControllerModelFactory();
+const handModelFactory = new XRHandModelFactory();
+const xrRaycaster = new THREE.Raycaster();
+const tempMatrix = new THREE.Matrix4();
+
+const vrHands = [0, 1].map(idx => {
+  const controller = renderer.xr.getController(idx);
+  scene.add(controller);
+
+  // Laser pointer ray (used when holding physical controllers)
+  const rayGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, -2.5)]);
+  const rayMat = new THREE.LineBasicMaterial({ color: 0x7cf2a4, transparent: true, opacity: 0.45 });
+  const laser = new THREE.Line(rayGeo, rayMat);
+  controller.add(laser);
+
+  const grip = renderer.xr.getControllerGrip(idx);
+  grip.add(controllerModelFactory.createControllerModel(grip));
+  scene.add(grip);
+
+  // Native Meta Quest 3 Hand Tracking
+  const hand = renderer.xr.getHand(idx);
+  hand.add(handModelFactory.createHandModel(hand, 'mesh'));
+  scene.add(hand);
+
+  // Visual pinch cursor sphere at fingertip / controller tip
+  const cursor = new THREE.Mesh(
+    new THREE.SphereGeometry(0.014, 16, 12),
+    new THREE.MeshBasicMaterial({ color: 0x7cf2a4, transparent: true, opacity: 0.85 })
+  );
+  cursor.visible = false;
+  scene.add(cursor);
+
+  const state = {
+    idx,
+    handedness: idx === 0 ? 'left' : 'right', // updated dynamically on 'connected'
+    controller, grip, hand, laser, cursor,
+    selecting: false,
+    pinching: false,
+    mode: null, // 'move-cube' (left) | 'play-strings' (right) | 'throw' (right)
+    heldMesh: null,
+    heldKind: null,
+    activePos: new THREE.Vector3(),
+    activeQuat: new THREE.Quaternion(),
+    prevPos: new THREE.Vector3(),
+    prevQuat: new THREE.Quaternion(),
+    vel: new THREE.Vector3(),
+    grabOffsetPos: new THREE.Vector3(),
+    grabOffsetQuat: new THREE.Quaternion(),
+    lastStringIdx: -1
+  };
+
+  controller.addEventListener('connected', e => {
+    if (e.data && (e.data.handedness === 'left' || e.data.handedness === 'right')) {
+      state.handedness = e.data.handedness;
+    }
+    // Color-code laser & cursor by role: Left (cyan/blue = move cube), Right (mint/pink = play strings)
+    const roleColor = state.handedness === 'left' ? 0x5ee7ff : 0xff6ec7;
+    state.laser.material.color.setHex(roleColor);
+    state.cursor.material.color.setHex(roleColor);
+  });
+
+  controller.addEventListener('selectstart', () => onXRSelectStart(state));
+  controller.addEventListener('selectend', () => onXRSelectEnd(state));
+  controller.addEventListener('squeezestart', () => onXRSelectStart(state));
+  controller.addEventListener('squeezeend', () => onXRSelectEnd(state));
+
+  return state;
+});
+
+function getInteractionPose(state, outPos, outQuat, outDir) {
+  const indexTip = state.hand.joints && state.hand.joints['index-finger-tip'];
+  const thumbTip = state.hand.joints && state.hand.joints['thumb-tip'];
+  const wrist = state.hand.joints && state.hand.joints['wrist'];
+
+  if (indexTip && thumbTip && indexTip.position.lengthSq() > 0) {
+    outPos.addVectors(indexTip.position, thumbTip.position).multiplyScalar(0.5);
+    if (wrist && wrist.quaternion.lengthSq() > 0) {
+      outQuat.copy(wrist.quaternion);
+    } else {
+      state.controller.getWorldQuaternion(outQuat);
+    }
+    outDir.set(0, 0, -1).applyQuaternion(outQuat);
+    return true;
+  }
+
+  state.controller.getWorldPosition(outPos);
+  state.controller.getWorldQuaternion(outQuat);
+  tempMatrix.identity().extractRotation(state.controller.matrixWorld);
+  outDir.set(0, 0, -1).applyMatrix4(tempMatrix);
+  return false;
+}
+
+function onXRSelectStart(state) {
+  initAudio();
+  if (!selectedRes) return;
+
+  const origin = new THREE.Vector3(), quat = new THREE.Quaternion(), dir = new THREE.Vector3();
+  getInteractionPose(state, origin, quat, dir);
+  state.activePos.copy(origin);
+  state.activeQuat.copy(quat);
+  state.prevPos.copy(origin);
+  state.prevQuat.copy(quat);
+  state.vel.set(0, 0, 0);
+  state.selecting = true;
+
+  // =====================================================================
+  // LEFT HAND / LEFT CONTROLLER: Grab, Move & Rotate the Cube
+  // =====================================================================
+  if (state.handedness === 'left') {
+    xrRaycaster.set(origin, dir);
+    const distToCube = origin.distanceTo(selectedRes.group.position);
+    const cubeHits = xrRaycaster.intersectObject(selectedRes.hitMesh, false);
+
+    // Allow grabbing either directly within reach or via pointer ray
+    if (distToCube < 1.15 || cubeHits.length) {
+      state.mode = 'move-cube';
+      draggingRes = selectedRes;
+      selectedRes.angVel.set(0, 0, 0);
+
+      // Store rigid 6-DoF offset so the cube moves and rotates naturally with the left hand
+      const invHandQuat = quat.clone().invert();
+      state.grabOffsetPos.copy(selectedRes.group.position).sub(origin).applyQuaternion(invHandQuat);
+      state.grabOffsetQuat.copy(invHandQuat).multiply(selectedRes.group.quaternion);
+      selectedRes.info.edgesMat.color.setHex(0x5ee7ff);
+    }
+    return;
+  }
+
+  // =====================================================================
+  // RIGHT HAND / RIGHT CONTROLLER: Sting/Pluck Strings & Throw Shapes
+  // =====================================================================
+  if (state.handedness === 'right') {
+    // 1. Check if pinching a shape from the right-hand 3D palette
+    for (const btn of paletteButtons) {
+      if (origin.distanceTo(btn.position) < 0.14) {
+        grabPaletteShape(state, btn);
+        return;
+      }
+    }
+    xrRaycaster.set(origin, dir);
+    const btnHits = xrRaycaster.intersectObjects(paletteButtons, false);
+    if (btnHits.length) {
+      grabPaletteShape(state, btnHits[0].object);
+      return;
+    }
+
+    // 2. Otherwise enter active String-Stinging mode (pinch to pluck/strum strings!)
+    state.mode = 'play-strings';
+    state.lastStringIdx = -1;
+    stingNearestString(state, origin, true);
+  }
+}
+
+function grabPaletteShape(state, btn) {
+  const kind = btn.userData.kind;
+  const k = KINDS[kind];
+  const held = new THREE.Mesh(
+    k.geo(),
+    new THREE.MeshBasicMaterial({ color: k.color, transparent: true, opacity: 0.95 })
+  );
+  held.scale.setScalar(k.r * VR_CUBE_SCALE * 1.4);
+  held.position.copy(state.activePos);
+  scene.add(held);
+  state.mode = 'throw';
+  state.heldMesh = held;
+  state.heldKind = kind;
+}
+
+function stingNearestString(state, worldPos, isInitialPinch = false) {
+  if (!selectedRes) return;
+  const localTip = selectedRes.group.worldToLocal(worldPos.clone());
+  const HE = selectedRes.info.HE;
+
+  // Check if right-hand pinch point is inside (or just at the boundary of) the cube
+  const pad = isInitialPinch ? 2.5 : 1.0;
+  if (
+    Math.abs(localTip.x) > HE + pad ||
+    Math.abs(localTip.y) > HE + pad ||
+    Math.abs(localTip.z) > HE + pad
+  ) {
+    return;
+  }
+
+  // Find closest string to the pinched fingertip (or raycasted string if pointing from outside)
+  let bestIdx = -1;
+  let bestDist = isInitialPinch ? 2.6 : 1.15;
+
+  selectedRes.strings.forEach((s, idx) => {
+    const d = Math.hypot(localTip.x - s.x, localTip.z - s.z);
+    if (d < bestDist) {
+      bestDist = d;
+      bestIdx = idx;
+    }
+  });
+
+  if (bestIdx !== -1) {
+    const s = selectedRes.strings[bestIdx];
+    if (s.cool <= 0 && bestIdx !== state.lastStringIdx) {
+      initAudio();
+      const speed = state.vel.length();
+      playNote(s.midi, THREE.MathUtils.clamp(0.45 + speed * 0.5, 0.4, 1.2));
+      s.g = 1.25;
+      s.mat.uniforms.uT.value = 0;
+      s.cool = 0.11;
+      state.lastStringIdx = bestIdx;
+
+      // Bend string in the direction the right hand is moving
+      const localVel = state.vel.clone().applyQuaternion(selectedRes.group.quaternion.clone().invert());
+      const v2 = new THREE.Vector2(localVel.x, localVel.z);
+      if (v2.lengthSq() > 0.001) {
+        v2.normalize();
+      } else {
+        v2.set(Math.random() - 0.5, Math.random() - 0.5).normalize();
+      }
+      s.mat.uniforms.uD.value.copy(v2);
+
+      setNoteDisplay(NAMES[((s.midi % 12) + 12) % 12] + (Math.floor(s.midi / 12) - 1));
+      clearTimeout(noteTimer);
+      noteTimer = setTimeout(() => setNoteDisplay(''), 900);
+    }
+  } else {
+    state.lastStringIdx = -1;
+  }
+}
+
+function onXRSelectEnd(state) {
+  if (!state.selecting) return;
+
+  if (state.mode === 'move-cube' && selectedRes) {
+    if (draggingRes === selectedRes) draggingRes = null;
+    selectedRes.info.edgesMat.color.setHex(0x7cf2a4);
+  }
+
+  if (state.mode === 'throw' && state.heldMesh && selectedRes) {
+    const localPos = selectedRes.group.worldToLocal(state.heldMesh.position.clone());
+    if (localPos.length() > selectedRes.info.innerR * 0.85) {
+      localPos.normalize().multiplyScalar(selectedRes.info.innerR * 0.55);
+    }
+    const speed = state.vel.length();
+    const worldThrowVel = speed > 0.35
+      ? state.vel.clone().multiplyScalar(1.35)
+      : selectedRes.group.position.clone().sub(state.heldMesh.position).normalize().multiplyScalar(1.8);
+
+    const invScale = 1 / selectedRes.group.scale.x;
+    const localVel = worldThrowVel
+      .multiplyScalar(invScale)
+      .applyQuaternion(selectedRes.group.quaternion.clone().invert());
+
+    throwInto(selectedRes, state.heldKind, localPos, localVel);
+    scene.remove(state.heldMesh);
+    state.heldMesh = null;
+  }
+
+  state.selecting = false;
+  state.mode = null;
+  state.lastStringIdx = -1;
+}
+
+function updateVRHands(dt) {
+  if (!renderer.xr.isPresenting || !selectedRes) return;
+
+  vrHands.forEach(state => {
+    const pos = new THREE.Vector3(), quat = new THREE.Quaternion(), dir = new THREE.Vector3();
+    const isHandTracking = getInteractionPose(state, pos, quat, dir);
+
+    state.laser.visible = !isHandTracking;
+    state.cursor.visible = isHandTracking;
+    state.cursor.position.copy(pos);
+    state.cursor.scale.setScalar(state.selecting ? 1.45 : 0.85);
+
+    // Native Quest 3 Hand Pinch Detection (thumb-tip + index-finger-tip)
+    if (isHandTracking) {
+      const idxTip = state.hand.joints['index-finger-tip'].position;
+      const thmTip = state.hand.joints['thumb-tip'].position;
+      const pinchDist = idxTip.distanceTo(thmTip);
+      if (!state.pinching && pinchDist < 0.026) {
+        state.pinching = true;
+        onXRSelectStart(state);
+      } else if (state.pinching && pinchDist > 0.038) {
+        state.pinching = false;
+        onXRSelectEnd(state);
+      }
+    }
+
+    // Smooth velocity estimation
+    if (dt > 0) {
+      const instVel = pos.clone().sub(state.prevPos).divideScalar(dt);
+      state.vel.lerp(instVel, 0.45);
+    }
+    state.prevPos.copy(pos);
+    state.prevQuat.copy(quat);
+    state.activePos.copy(pos);
+    state.activeQuat.copy(quat);
+
+    // LEFT HAND: Move & rotate the cube smoothly in 3D space
+    if (state.selecting && state.mode === 'move-cube') {
+      const targetPos = state.grabOffsetPos.clone().applyQuaternion(quat).add(pos);
+      const targetQuat = quat.clone().multiply(state.grabOffsetQuat);
+
+      // Compute angular velocity from quaternion delta so releasing imparts natural spin
+      const qDelta = targetQuat.clone().multiply(selectedRes.group.quaternion.clone().invert());
+      const angle = 2 * Math.acos(THREE.MathUtils.clamp(qDelta.w, -1, 1));
+      if (angle > 0.0005 && dt > 0) {
+        const s = Math.sqrt(Math.max(1 - qDelta.w * qDelta.w, 0.000001));
+        const axis = new THREE.Vector3(qDelta.x / s, qDelta.y / s, qDelta.z / s).normalize();
+        selectedRes.angVel.lerp(axis.multiplyScalar((angle / dt) * 0.35), 0.35);
+      }
+
+      selectedRes.group.position.lerp(targetPos, 0.65);
+      selectedRes.group.quaternion.slerp(targetQuat, 0.65);
+      selectedRes.hitMesh.position.copy(selectedRes.group.position);
+    }
+
+    // RIGHT HAND: Sting/strum strings continuously while pinched, or carry throwable shape
+    if (state.selecting && state.mode === 'play-strings') {
+      stingNearestString(state, pos, false);
+    } else if (state.selecting && state.mode === 'throw' && state.heldMesh) {
+      state.heldMesh.position.copy(pos);
+      state.heldMesh.rotation.x += 3 * dt;
+      state.heldMesh.rotation.y += 4 * dt;
+    }
+  });
+
+  // Gentle idle hover for the 3D VR shape palette
+  paletteButtons.forEach((btn, i) => {
+    btn.rotation.y += dt * (0.8 + i * 0.1);
+    btn.position.y = btn.userData.basePos.y + Math.sin(performance.now() * 0.002 + i) * 0.01;
+  });
+}
+
+// 3. Enter / Exit VR Button & Lifecycle
+const vrBtn = document.getElementById('vr-btn');
+let currentSession = null;
+
+async function setupWebXRButton() {
+  if (!('xr' in navigator)) {
+    vrBtn.textContent = 'WEBXR NOT AVAILABLE';
+    return;
+  }
+  const supported = await navigator.xr.isSessionSupported('immersive-vr');
+  if (!supported) {
+    vrBtn.textContent = 'VR HEADSET NOT DETECTED';
+    return;
+  }
+  vrBtn.disabled = false;
+  vrBtn.textContent = 'ENTER META QUEST VR';
+  vrBtn.addEventListener('click', async () => {
+    initAudio();
+    if (currentSession) {
+      await currentSession.end();
+      return;
+    }
+    try {
+      const session = await navigator.xr.requestSession('immersive-vr', {
+        optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking']
+      });
+      await renderer.xr.setSession(session);
+    } catch (err) {
+      console.error('Failed to start XR session:', err);
+    }
+  });
+}
+setupWebXRButton();
+
+renderer.xr.addEventListener('sessionstart', () => {
+  currentSession = renderer.xr.getSession();
+  vrBtn.textContent = 'EXIT VR';
+  document.getElementById('hud').style.display = 'none';
+  document.getElementById('menuL').style.display = 'none';
+  vrPalette.visible = true;
+  vrGrid.visible = true;
+  scene.fog = vrFog;
+
+  if (selectedRes) {
+    selectedRes.group.scale.setScalar(VR_CUBE_SCALE);
+    selectedRes.group.position.copy(VR_CUBE_POS);
+    selectedRes.hitMesh.scale.setScalar(VR_CUBE_SCALE);
+    selectedRes.hitMesh.position.copy(VR_CUBE_POS);
+  }
+});
+
+renderer.xr.addEventListener('sessionend', () => {
+  currentSession = null;
+  vrBtn.textContent = 'ENTER META QUEST VR';
+  document.getElementById('hud').style.display = '';
+  document.getElementById('menuL').style.display = '';
+  vrPalette.visible = false;
+  vrGrid.visible = false;
+  scene.fog = desktopFog;
+  vrHands.forEach(s => { s.cursor.visible = false; });
+
+  if (selectedRes) {
+    selectedRes.group.scale.setScalar(1);
+    selectedRes.group.position.set(0, CUBE_Y, 0);
+    selectedRes.hitMesh.scale.setScalar(1);
+    selectedRes.hitMesh.position.set(0, CUBE_Y, 0);
+  }
+});
+
+// ---------- animation ----------
+let noteTimer;
+const clock = new THREE.Clock();
+const worldGravity = new THREE.Vector3(0, -9.6, 0);
+
+function frame() {
+  const dt = Math.min(clock.getDelta(), 0.04);
+
+  updateVRHands(dt);
+
+  resonators.forEach(res => {
+    if (res !== draggingRes) {
+      const speed = res.angVel.length();
+      if (speed > 0.0001) {
+        const q = new THREE.Quaternion().setFromAxisAngle(res.angVel.clone().normalize(), speed * dt);
+        res.group.quaternion.premultiply(q);
+      }
+      res.angVel.multiplyScalar(Math.pow(0.68, dt));
+    }
+    res.hitMesh.position.copy(res.group.position);
+
+    const localG = worldGravity.clone().applyQuaternion(res.group.quaternion.clone().invert());
+    res.objects.forEach(o => {
+      o.vel.addScaledVector(localG, dt);
+      o.vel.multiplyScalar(0.996);
+      o.mesh.position.addScaledVector(o.vel, dt);
+      o.mesh.rotation.x += o.spin.x * dt;
+      o.mesh.rotation.y += o.spin.y * dt;
+      o.mesh.rotation.z += o.spin.z * dt;
+
+      const rel = o.mesh.position.clone().sub(res.info.center), d = rel.length();
+      if (d > res.info.innerR - o.r) {
+        rel.multiplyScalar((res.info.innerR - o.r) / d);
+        o.mesh.position.copy(res.info.center).add(rel);
+        const n = rel.clone().normalize();
+        o.vel.addScaledVector(n, -1.6 * o.vel.dot(n));
+        o.vel.multiplyScalar(0.7);
+      }
+
+      res.strings.forEach((s, si) => {
+        const near = Math.hypot(o.mesh.position.x - s.x, o.mesh.position.z - s.z) < (0.4 + o.r);
+        if (near && !o.inside[si] && s.cool <= 0) {
+          const midi = s.midi + o.shift;
+          playNote(midi);
+          s.g = 1;
+          s.mat.uniforms.uT.value = 0;
+          s.cool = 0.08;
+          const vl = o.vel.length() || 1;
+          s.mat.uniforms.uD.value.set(o.vel.x / vl, o.vel.z / vl);
+          setNoteDisplay(NAMES[((midi % 12) + 12) % 12] + (Math.floor(midi / 12) - 1));
+          clearTimeout(noteTimer);
+          noteTimer = setTimeout(() => setNoteDisplay(''), 900);
+        }
+        o.inside[si] = near;
+      });
+    });
+
+    for (let i = 0; i < res.objects.length; i++) for (let j = i + 1; j < res.objects.length; j++) {
+      const a = res.objects[i], b = res.objects[j];
+      const diff = a.mesh.position.clone().sub(b.mesh.position);
+      const dist = diff.length(), minD = a.r + b.r;
+      if (dist > 0.0001 && dist < minD) {
+        const n = diff.multiplyScalar(1 / dist), overlap = (minD - dist) / 2;
+        a.mesh.position.addScaledVector(n, overlap);
+        b.mesh.position.addScaledVector(n, -overlap);
+        const vn = a.vel.clone().sub(b.vel).dot(n);
+        if (vn < 0) {
+          const imp = n.clone().multiplyScalar(-vn * 0.95);
+          a.vel.add(imp);
+          b.vel.sub(imp);
+        }
+      }
+    }
+
+    res.strings.forEach(s => {
+      s.cool -= dt;
+      s.g *= Math.pow(0.02, dt);
+      s.mat.uniforms.uG.value = s.g;
+      s.mat.uniforms.uT.value += dt;
+    });
+  });
+
+  renderer.render(scene, renderer.xr.isPresenting ? vrCam : orthoCam);
+}
+
+placeResonator();
+renderer.setAnimationLoop(frame);
+</script>
+</body>
+</html>
